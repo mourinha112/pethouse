@@ -4,6 +4,7 @@ import cors from 'cors';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { montarDashboard } from './_lib/dashboard.js';
+import { rotasFiscais } from './_lib/fiscal/rotas.js';
 
 const app = express();
 const PORT = 3001;
@@ -13,7 +14,12 @@ const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZS
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
+
+// Modulo fiscal (mesmo codigo da Vercel)
+app.all('/api/fiscal/*', (req, res) => rotasFiscais(req, res, {
+  url: req.path, rawUrl: req.originalUrl, method: req.method, supabase,
+}));
 
 function hashPassword(password) {
   return crypto.createHash('sha256').update(password).digest('hex');

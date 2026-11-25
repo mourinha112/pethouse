@@ -19,6 +19,7 @@ import Settings from './pages/Settings';
 import Orders from './pages/Orders';
 import Photos from './pages/Photos';
 import Marketing from './pages/Marketing';
+import Fiscal from './pages/Fiscal';
 import { conferirSessao, limparSessao } from './lib/sessao';
 
 export default function Pdv() {
@@ -77,6 +78,7 @@ export default function Pdv() {
             <Route path="/stock" element={<Stock />} />
             <Route path="/expenses" element={<Expenses />} />
             <Route path="/cashier" element={<Cashier />} />
+            <Route path="/fiscal" element={<Fiscal />} />
             <Route path="/settings" element={<Settings currentUser={user} />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>

@@ -4,8 +4,14 @@ import axios from 'axios';
 import {
   Search, X, CreditCard, Banknote, Smartphone, Package, Percent,
   Clock, Printer, ChevronRight, List, Scale, PackageOpen, AlertCircle, CheckCircle,
-  Calendar, BarChart3, DollarSign
+  Calendar, BarChart3, DollarSign, FileText
 } from 'lucide-react';
+import api from '../api';
+import { useFiscal, erroApi, TEMPO_SEFAZ } from '../fiscal/useFiscal';
+import Destinatario, { destVazio, validarDestinatario, destParaApi } from '../fiscal/Destinatario';
+import { imprimirDanfe } from '../fiscal/danfe';
+import { docValido, so, formatarDoc, STATUS } from '../fiscal/tabelas';
+import '../fiscal/fiscal.css';
 
 const API = '/api';
 
@@ -57,6 +63,14 @@ export default function Sales() {
   const [kgInput, setKgInput] = useState('');
   const [kgInputMode, setKgInputMode] = useState('kg');
   const [toast, setToast] = useState(null);
+  // Fiscal: documento escolhido na venda (nao_fiscal | nfce | nfe)
+  const fiscal = useFiscal();
+  const fiscalAtivo = !!(fiscal?.instalado && fiscal?.ativo);
+  const [docFiscal, setDocFiscal] = useState(null);
+  const [cpfNota, setCpfNota] = useState('');
+  const [destNFe, setDestNFe] = useState(destVazio);
+  const [showDestModal, setShowDestModal] = useState(false);
+  const [notasDaVenda, setNotasDaVenda] = useState([]);
   const searchRef = useRef(null);
   const receiptRef = useRef(null);
   const kgInputRef = useRef(null);
@@ -110,6 +124,41 @@ export default function Sales() {
   async function loadSaleDetail(saleId) {
     try { const res = await axios.get(`${API}/sales/${saleId}`); setSelectedSaleDetail(res.data); }
     catch (err) { console.error('Erro ao carregar detalhe:', err); }
+    carregarNotasDaVenda(saleId);
+  }
+
+  async function carregarNotasDaVenda(saleId) {
+    setNotasDaVenda([]);
+    if (!fiscal?.instalado) return;
+    try { const { data } = await api.get(`/fiscal/documentos?vendas=${saleId}`); setNotasDaVenda(data || []); }
+    catch (_) { setNotasDaVenda([]); }
+  }
+
+  // Emite a nota de uma venda ja gravada. Atualiza o cupom na tela.
+  async function emitirNota(saleId, modelo, extra = {}) {
+    setShowReceipt(r => (r && r.id === saleId ? { ...r, fiscal: { estado: 'emitindo', modelo } } : r));
+    try {
+      const { data } = await api.post('/fiscal/emitir', { sale_id: saleId, modelo, ...extra }, TEMPO_SEFAZ);
+      const estado = data.contingencia ? 'contingencia' : data.pendente ? 'pendente' : 'ok';
+      setShowReceipt(r => (r && r.id === saleId ? { ...r, fiscal: { estado, modelo, documento: data.documento, xml: data.xml, aviso: data.aviso, extra } } : r));
+      return data;
+    } catch (err) {
+      setShowReceipt(r => (r && r.id === saleId ? { ...r, fiscal: { estado: 'erro', modelo, erro: erroApi(err), extra } } : r));
+      return null;
+    } finally {
+      if (selectedSaleDetail?.id === saleId) carregarNotasDaVenda(saleId);
+    }
+  }
+
+  async function imprimirNotaGuardada(nota) {
+    try {
+      const { data } = await api.get(`/fiscal/documentos/${nota.id}`);
+      await imprimirDanfe(data.xml, { cancelada: data.status === 'cancelada' });
+    } catch (err) { showToast(erroApi(err)); }
+  }
+
+  async function imprimirXml(xml) {
+    try { await imprimirDanfe(xml); } catch (err) { showToast(err.message); }
   }
 
   // Catalogo inteiro na memoria: a busca fica instantanea e nao depende
@@ -277,6 +326,14 @@ export default function Sales() {
   function openPayment() {
     if (cart.length === 0) return;
     setCashReceived('');
+    if (fiscalAtivo) {
+      const padrao = fiscal.documento_padrao;
+      setDocFiscal(padrao === 'nfce' ? 'nfce' : padrao === 'nao_fiscal' ? 'nao_fiscal' : null);
+      setCpfNota('');
+      setDestNFe(destVazio);
+    } else {
+      setDocFiscal('nao_fiscal');
+    }
     setShowPaymentModal(true);
   }
 
@@ -291,6 +348,14 @@ export default function Sales() {
     if (paymentMethod === 'dinheiro' && cashNum > 0 && cashNum < finalTotal) {
       showToast('Valor recebido menor que o total!');
       return;
+    }
+    // Validacao do documento fiscal antes de gravar a venda
+    const doc = fiscalAtivo ? docFiscal : 'nao_fiscal';
+    if (!doc) { showToast('Escolha o documento: NFC-e, NF-e ou nao fiscal'); return; }
+    if (doc === 'nfce' && so(cpfNota) && !docValido(cpfNota)) { showToast('CPF/CNPJ da nota invalido'); return; }
+    if (doc === 'nfe') {
+      const erroDest = validarDestinatario(destNFe);
+      if (erroDest) { showToast(erroDest); setShowDestModal(true); return; }
     }
     try {
       const items = cart.map(item => ({
@@ -321,10 +386,19 @@ export default function Sales() {
         valor_recebido: paymentMethod === 'dinheiro' ? cashNum : null,
         troco: paymentMethod === 'dinheiro' ? change : null,
         cliente: selectedClient ? clients.find(c => String(c.id) === String(selectedClient))?.nome : 'Avulso',
+        fiscal: doc === 'nao_fiscal' ? null : { estado: 'emitindo', modelo: doc === 'nfe' ? 55 : 65 },
       };
 
       setShowPaymentModal(false);
       setShowReceipt(receiptData);
+      if (doc !== 'nao_fiscal') {
+        const extra = {
+          forma_pagamento: paymentMethod,
+          valor_recebido: paymentMethod === 'dinheiro' ? cashNum : null,
+          ...(doc === 'nfe' ? destParaApi(destNFe) : (so(cpfNota) ? { cpf: so(cpfNota) } : {})),
+        };
+        emitirNota(saleRes.data.id, doc === 'nfe' ? 55 : 65, extra);
+      }
       setCart([]);
       setDescontoEntrada(0);
       setSelectedClient('');
@@ -372,11 +446,12 @@ export default function Sales() {
   // Atalhos de teclado
   useEffect(() => {
     function handleKeyDown(e) {
-      if (showReceipt || showPaymentModal || kgModal) {
+      if (showReceipt || showPaymentModal || kgModal || showDestModal) {
         // Escape fecha qualquer modal aberto
         if (e.key === 'Escape') {
           e.preventDefault();
-          if (kgModal) closeKgModal();
+          if (showDestModal) setShowDestModal(false);
+          else if (kgModal) closeKgModal();
           else if (showPaymentModal) closePayment();
           else if (showReceipt) closeReceipt();
         }
@@ -394,7 +469,7 @@ export default function Sales() {
     }
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cart.length, showReceipt, showPaymentModal, kgModal]);
+  }, [cart.length, showReceipt, showPaymentModal, kgModal, showDestModal, fiscalAtivo, fiscal]);
 
   // Fechar dropdown ao clicar fora do search wrapper
   useEffect(() => {
@@ -606,6 +681,28 @@ export default function Sales() {
                   }}>
                     <Printer size={16} /> Reimprimir Cupom
                   </button>
+                  {fiscal?.instalado && (
+                    <div className="pdv-history-fiscal" style={{ marginTop: '0.6rem' }}>
+                      {notasDaVenda.map(n => (
+                        <div key={n.id} className="pdv-history-detail-row">
+                          <span><FileText size={14} /> {n.modelo === 65 ? 'NFC-e' : 'NF-e'} {n.numero} - {STATUS[n.status]?.label || n.status}</span>
+                          {['autorizada', 'contingencia', 'cancelada'].includes(n.status) && (
+                            <button className="btn btn-secondary btn-sm" onClick={() => imprimirNotaGuardada(n)}><Printer size={14} /> DANFE</button>
+                          )}
+                        </div>
+                      ))}
+                      {fiscalAtivo && !notasDaVenda.some(n => ['autorizada', 'contingencia', 'processando'].includes(n.status)) && (
+                        <button className="pdv-history-reprint" onClick={async () => {
+                          const r = await api.post('/fiscal/emitir', { sale_id: selectedSaleDetail.id, modelo: 65 }, TEMPO_SEFAZ)
+                            .then(x => x.data).catch(err => { showToast(erroApi(err)); return null; });
+                          carregarNotasDaVenda(selectedSaleDetail.id);
+                          if (r?.xml) { showToast(`NFC-e ${r.documento.numero} emitida`, 'success'); imprimirXml(r.xml); }
+                        }}>
+                          <FileText size={16} /> Emitir NFC-e desta venda
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -803,6 +900,27 @@ export default function Sales() {
                 {clients.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
               </select>
             </div>
+            {fiscalAtivo && (
+              <div className="pdv-doc-fiscal">
+                <label>Documento {Number(fiscal.ambiente) !== 1 && <span className="fiscal-badge" style={{ background: '#fff3e0', color: '#a15c00' }}>homologacao</span>}</label>
+                <div className="pdv-doc-opcoes">
+                  <button type="button" className={`pdv-doc-opcao ${docFiscal === 'nfce' ? 'active' : ''}`} onClick={() => setDocFiscal('nfce')}>NFC-e (cupom fiscal)</button>
+                  <button type="button" className={`pdv-doc-opcao ${docFiscal === 'nfe' ? 'active' : ''}`} onClick={() => { setDocFiscal('nfe'); if (!so(destNFe.doc)) setShowDestModal(true); }}>NF-e (com destinatario)</button>
+                  <button type="button" className={`pdv-doc-opcao ${docFiscal === 'nao_fiscal' ? 'active' : ''}`} onClick={() => setDocFiscal('nao_fiscal')}>Nao fiscal</button>
+                </div>
+                {docFiscal === 'nfce' && (
+                  <div className="pdv-doc-cpf">
+                    <input value={cpfNota} onChange={e => setCpfNota(e.target.value)} placeholder="CPF/CNPJ na nota (opcional)" inputMode="numeric" />
+                  </div>
+                )}
+                {docFiscal === 'nfe' && (
+                  <div className="pdv-doc-resumo">
+                    <span>{so(destNFe.doc) ? `${destNFe.nome || 'Sem nome'} - ${formatarDoc(destNFe.doc)}` : 'Destinatario nao preenchido'}</span>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowDestModal(true)}>{so(destNFe.doc) ? 'Editar' : 'Preencher'}</button>
+                  </div>
+                )}
+              </div>
+            )}
             <div className="pdv-payment-methods">
               <label>Forma de Pagamento</label>
               <div className="pdv-payment-options">
@@ -842,6 +960,24 @@ export default function Sales() {
         </div>
       )}
 
+      {/* Destinatario da NF-e */}
+      {showDestModal && (
+        <div className="modal-overlay" onClick={() => setShowDestModal(false)} style={{ zIndex: 1100 }}>
+          <div className="modal pdv-modal-dest" onClick={e => e.stopPropagation()}>
+            <div className="modal-header"><h2>Destinatario da NF-e</h2><button className="btn-icon" onClick={() => setShowDestModal(false)}><X size={20} /></button></div>
+            <Destinatario valor={destNFe} onChange={setDestNFe} ufEmitente={fiscal?.uf} regimeNormal={[2, 3].includes(Number(fiscal?.crt))} />
+            <div className="form-actions">
+              <button className="btn btn-secondary" onClick={() => { setShowDestModal(false); if (!so(destNFe.doc)) setDocFiscal(null); }}>Voltar</button>
+              <button className="btn btn-primary" onClick={() => {
+                const erro = validarDestinatario(destNFe);
+                if (erro) { showToast(erro); return; }
+                setShowDestModal(false);
+              }}>Usar este destinatario</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Cupom */}
       {showReceipt && (
         <div className="modal-overlay" onClick={closeReceipt}>
@@ -850,6 +986,34 @@ export default function Sales() {
               <button className="pdv-receipt-print-btn" onClick={handlePrint}><Printer size={18} /> Imprimir</button>
               <button className="pdv-receipt-close-btn" onClick={closeReceipt}>Nova Venda</button>
             </div>
+            {showReceipt.fiscal && (() => {
+              const f = showReceipt.fiscal;
+              const nome = f.modelo === 55 ? 'NF-e' : 'NFC-e';
+              if (f.estado === 'emitindo') return <div className="pdv-fiscal-status espera">Emitindo {nome} na SEFAZ...</div>;
+              if (f.estado === 'ok') return (
+                <div className="pdv-fiscal-status ok">
+                  <strong>{nome} {f.documento?.numero} autorizada</strong> - protocolo {f.documento?.protocolo}
+                  <div><button className="btn btn-primary btn-sm" onClick={() => imprimirXml(f.xml)}><Printer size={15} /> Imprimir {nome}</button></div>
+                </div>
+              );
+              if (f.estado === 'contingencia') return (
+                <div className="pdv-fiscal-status alerta">
+                  <strong>{nome} {f.documento?.numero} em contingencia.</strong> {f.aviso}
+                  <div><button className="btn btn-primary btn-sm" onClick={() => imprimirXml(f.xml)}><Printer size={15} /> Imprimir {nome}</button></div>
+                </div>
+              );
+              if (f.estado === 'pendente') return <div className="pdv-fiscal-status alerta">{f.aviso || 'A SEFAZ ainda esta processando.'} Confira em Notas fiscais.</div>;
+              return (
+                <div className="pdv-fiscal-status erro">
+                  <strong>A venda foi salva, mas a {nome} nao saiu.</strong>
+                  <div>{f.erro}</div>
+                  <div>
+                    <button className="btn btn-primary btn-sm" onClick={() => emitirNota(showReceipt.id, f.modelo, f.extra || {})}>Tentar de novo</button>
+                    <small>ou corrija em Notas fiscais e reenvie depois.</small>
+                  </div>
+                </div>
+              );
+            })()}
             <div className="pdv-receipt" ref={receiptRef}>
               <div className="center">
                 <img src="/logo.png" alt="Logo" className="receipt-logo" style={{ maxWidth: '120px', margin: '0 auto 8px', display: 'block' }} />

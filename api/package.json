@@ -8,7 +8,10 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "cors": "^2.8.5",
     "express": "^4.21.0",
-    "cors": "^2.8.5"
+    "node-forge": "^1.4.4",
+    "xml-crypto": "^6.4.0"
   }
 }

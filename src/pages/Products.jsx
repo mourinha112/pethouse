@@ -6,6 +6,10 @@ import Loading from '../components/Loading';
 import { Plus, Edit2, Trash2, PackagePlus, X, Store, Upload } from 'lucide-react';
 import { combina, textoDoProduto } from '../lib/busca';
 import { prepararFoto, enviarFoto } from '../lib/foto';
+import { useFiscal } from '../fiscal/useFiscal';
+import { CSOSN, CST_ICMS, ORIGENS, SUGESTAO_CATEGORIA, usaCSOSN, so } from '../fiscal/tabelas';
+
+const fiscalVazio = { ncm: '', cest: '', gtin: '', csosn: '', cst_icms: '', origem: '' };
 
 const TIPOS = [
   { value: 'cao', label: 'Cão' }, { value: 'gato', label: 'Gato' },
@@ -71,6 +75,14 @@ export default function Products() {
   const [filterStock, setFilterStock] = useState('');
   const [enviandoFoto, setEnviandoFoto] = useState(false);
   const fotoInputRef = useRef(null);
+  const fiscal = useFiscal();
+  const [fiscalProdutos, setFiscalProdutos] = useState({});
+  const [fiscalForm, setFiscalForm] = useState(fiscalVazio);
+
+  useEffect(() => {
+    if (!fiscal?.instalado) return;
+    api.get('/fiscal/produtos').then(r => setFiscalProdutos(Object.fromEntries((r.data || []).map(x => [x.product_id, x])))).catch(() => {});
+  }, [fiscal?.instalado]);
 
   useEffect(() => { loadProducts(); }, []);
 
@@ -152,8 +164,20 @@ export default function Products() {
         visivel_loja: !!form.visivel_loja,
         vende_fracionado: isR ? !!form.vende_fracionado : false,
       };
+      let idSalvo = editId;
       if (editId) { await api.put(`/products/${editId}`, payload); toast.success('Produto atualizado!'); }
-      else { await api.post('/products', payload); toast.success('Produto cadastrado!'); }
+      else { const r = await api.post('/products', payload); idSalvo = r.data?.id; toast.success('Produto cadastrado!'); }
+      // Dados fiscais ficam em tabela propria (so existe com o modulo fiscal instalado)
+      if (fiscal?.instalado && idSalvo) {
+        const antes = fiscalProdutos[idSalvo] || {};
+        const mudou = Object.keys(fiscalVazio).some(k => String(fiscalForm[k] ?? '') !== String(antes[k] ?? ''));
+        if (mudou) {
+          try {
+            const r = await api.put(`/fiscal/produtos/${idSalvo}`, fiscalForm);
+            setFiscalProdutos(o => ({ ...o, [idSalvo]: r.data }));
+          } catch (e) { toast.error('Produto salvo, mas os dados fiscais nao: ' + (e.response?.data?.error || e.message)); }
+        }
+      }
       setShowForm(false); setEditId(null); setForm(emptyForm); loadProducts();
     } catch (err) { toast.error(err.response?.data?.error || err.message); }
   }
@@ -169,6 +193,8 @@ export default function Products() {
       foto_url: p.foto_url ?? '', visivel_loja: p.visivel_loja !== false,
       vende_fracionado: p.vende_fracionado !== false,
     });
+    const fp = fiscalProdutos[p.id] || {};
+    setFiscalForm(Object.fromEntries(Object.keys(fiscalVazio).map(k => [k, fp[k] ?? ''])));
     setEditId(p.id); setShowForm(true);
   }
 
@@ -228,7 +254,7 @@ export default function Products() {
     <div className="page page-wide">
       <div className="page-header">
         <h1 className="page-title">Produtos / Estoque</h1>
-        <button className="btn btn-primary" onClick={() => { setShowForm(true); setEditId(null); setForm(emptyForm); }}><Plus size={18} /> Novo Produto</button>
+        <button className="btn btn-primary" onClick={() => { setShowForm(true); setEditId(null); setForm(emptyForm); setFiscalForm(fiscalVazio); }}><Plus size={18} /> Novo Produto</button>
       </div>
 
       <div className="products-filters">
@@ -388,6 +414,50 @@ export default function Products() {
                   </>
                 )}
               </div>
+
+              {fiscal?.instalado && (
+                <div className="loja-bloco">
+                  <div className="loja-bloco-titulo">
+                    Nota fiscal
+                    <span>vazio = usa o padrao da categoria (Notas fiscais &gt; Tributacao)</span>
+                  </div>
+                  <div className="form-row">
+                    <div className="form-group"><label>NCM</label>
+                      <input value={fiscalForm.ncm} onChange={e => setFiscalForm(f => ({ ...f, ncm: so(e.target.value).slice(0, 8) }))}
+                        placeholder={SUGESTAO_CATEGORIA[form.categoria]?.ncm ? 'sugestao ' + SUGESTAO_CATEGORIA[form.categoria].ncm : '8 digitos'} />
+                    </div>
+                    <div className="form-group"><label>Codigo de barras (GTIN/EAN)</label>
+                      <input value={fiscalForm.gtin} onChange={e => setFiscalForm(f => ({ ...f, gtin: so(e.target.value).slice(0, 14) }))} placeholder="SEM GTIN" />
+                    </div>
+                    <div className="form-group"><label>CEST</label>
+                      <input value={fiscalForm.cest} onChange={e => setFiscalForm(f => ({ ...f, cest: so(e.target.value).slice(0, 7) }))} />
+                    </div>
+                  </div>
+                  <div className="form-row">
+                    {usaCSOSN(fiscal.crt) ? (
+                      <div className="form-group"><label>CSOSN</label>
+                        <select value={fiscalForm.csosn} onChange={e => setFiscalForm(f => ({ ...f, csosn: e.target.value }))}>
+                          <option value="">Padrao da categoria</option>
+                          {CSOSN.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="form-group"><label>CST ICMS</label>
+                        <select value={fiscalForm.cst_icms} onChange={e => setFiscalForm(f => ({ ...f, cst_icms: e.target.value }))}>
+                          <option value="">Padrao da categoria</option>
+                          {CST_ICMS.map(c => <option key={c.value} value={c.value}>{c.label}</option>)}
+                        </select>
+                      </div>
+                    )}
+                    <div className="form-group"><label>Origem</label>
+                      <select value={fiscalForm.origem} onChange={e => setFiscalForm(f => ({ ...f, origem: e.target.value }))}>
+                        <option value="">Padrao (0 - Nacional)</option>
+                        {ORIGENS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="form-actions"><button type="button" className="btn btn-secondary" onClick={() => setShowForm(false)}>Cancelar</button><button type="submit" className="btn btn-primary">{editId ? 'Salvar' : 'Cadastrar'}</button></div>
             </form>

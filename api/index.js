@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 import { montarDashboard } from './_lib/dashboard.js';
+import { rotasFiscais } from './_lib/fiscal/rotas.js';
 // A conta da promocao "leve X por Y" e a mesma que a loja usa na tela.
 import { temPromocao, totalUnidades } from '../src/lib/promocao.mjs';
 
@@ -160,6 +161,11 @@ export default async function handler(req, res) {
           user: { id: newUser.id, nome: newUser.nome, login: newUser.login, role: newUser.role }
         });
       }
+    }
+
+    // Modulo fiscal: NF-e e NFC-e (api/_lib/fiscal)
+    if (url.startsWith('/api/fiscal/')) {
+      return rotasFiscais(req, res, { url, rawUrl, method, supabase });
     }
 
     // Dashboard (logica em api/_lib/dashboard.js)
